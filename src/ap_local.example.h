@@ -1,0 +1,2 @@
+#pragma once
+#define AP_PASSWORD "REPLACE_WITH_YOUR_PASSWORD"

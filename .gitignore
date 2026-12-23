@@ -1,0 +1,11 @@
+.pio/
+build.log
+sdkconfig.esp32cam*
+managed_components/
+.vscode/
+/build/
+*.zip
+*.bin
+*.elf
+*.map
+/src/ap_local.h
