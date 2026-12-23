@@ -74,6 +74,27 @@ using the same phone, distance, lighting, LED setting and camera angle.
 Compare median and worst delay, then count pauses longer than one second
 over five minutes and record the longest pause. Try Balanced first.
 
+## Steady VGA comparison
+
+Steady stays at 640 x 480 with a single 15 fps target (66.67 ms minimum
+between send starts). Both /stream?mode=steady15 and /stream?mode=steady
+on port 81 use this same target. Balanced remains the default and uses
+the same JPEG quality. A late frame resets the schedule without a burst.
+Actual frame rate depends on capture, Wi-Fi and phone performance.
+Capture continues while waiting, so any heat reduction is uncertain.
+
+Compare Balanced and Steady for five minutes each with the LED off, same
+scene and phone position. Count visible pauses and reconnects. At 115200
+baud compare longest send gap in each two-second window. This is measured
+between completed frame writes on the board. The phone may display later.
+If Balanced already runs below 15 fps, the cap may offer little benefit.
+
+To restore the previous build, extract pre-steady.zip into a separate
+folder and open that folder with PlatformIO. The archive includes the
+local AP password in the source. Keep it private.
+
+
+
 ## Local recovery
 
 This repository is local only. No remote push has been approved.

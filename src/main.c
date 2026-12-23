@@ -1,4 +1,7 @@
 #include <stdatomic.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "lwip/tcp.h"
@@ -87,7 +90,7 @@ static esp_err_t preview(httpd_req_t *req)
         "<label>Preview <select id=mode autocomplete=off>"
         "<option value=fast>320 x 240 Fast</option>") != ESP_OK ||
         (vga_available && httpd_resp_sendstr_chunk(req,
-        "<option value=balanced selected>640 x 480 Balanced</option><option value=auto>Auto (640 or 320)</option>") != ESP_OK) ||
+        "<option value=balanced selected>640 x 480 Balanced</option><option value=steady15>640 x 480 Steady (15 fps target)</option><option value=auto>Auto (640 or 320)</option>") != ESP_OK) ||
         httpd_resp_sendstr_chunk(req,
         "</select></label><div id=state role=status></div><img id=video alt='Stream unavailable. Try Fast or refresh.'>"
         "<label for=flash>Flash brightness </label><output id=level></output>"
@@ -178,9 +181,34 @@ static bool write_all(httpd_req_t *req, const char *data, size_t len)
     return true;
 }
 
+// One video task owns this reusable timer. A 100 Hz tick alone rounds 66.67 ms up.
+static SemaphoreHandle_t pace_ready;
+static esp_timer_handle_t pace_timer;
+
+static void frame_slot_ready(void *arg)
+{
+    xSemaphoreGive(pace_ready);
+}
+
+static void wait_for_frame_slot(int64_t deadline)
+{
+    int64_t remaining;
+    while ((remaining = deadline - esp_timer_get_time()) > 0) {
+        if (pace_timer && esp_timer_start_once(pace_timer, remaining) == ESP_OK) {
+            if (!xSemaphoreTake(pace_ready, pdMS_TO_TICKS(200)))
+                esp_timer_stop(pace_timer);
+        } else {
+            // Fall back to scheduler ticks if the high-resolution timer is unavailable.
+            TickType_t ticks = (TickType_t)(remaining * configTICK_RATE_HZ / 1000000);
+            vTaskDelay(ticks ? ticks : 1);
+        }
+    }
+}
+
 static esp_err_t stream(httpd_req_t *req)
 {
     atomic_store(&last_frame_ms, 0);
+    unsigned period_us = 0;
     bool automatic = false;
     framesize_t target = vga_available ? FRAMESIZE_VGA : FRAMESIZE_QVGA;
     if (httpd_req_get_url_query_len(req)) {
@@ -189,6 +217,8 @@ static esp_err_t stream(httpd_req_t *req)
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid mode");
         if (!strcmp(query, "mode=fast"))
             target = FRAMESIZE_QVGA;
+        else if (vga_available && (!strcmp(query, "mode=steady") || !strcmp(query, "mode=steady15")))
+            period_us = 66667;
         else if (vga_available && !strcmp(query, "mode=auto"))
             automatic = true;
         else if (!vga_available || strcmp(query, "mode=balanced"))
@@ -209,7 +239,10 @@ static esp_err_t stream(httpd_req_t *req)
 
     unsigned streak = 0, count = 0;
     int64_t start = esp_timer_get_time(), total_send = 0, total_age = 0;
+    int64_t next_us = 0, previous_done = 0, max_gap = 0;
     while (true) {
+        // Sleep without holding a camera buffer. The latest-frame queue stays bounded.
+        if (period_us) wait_for_frame_slot(next_us);
         camera_fb_t *frame = esp_camera_fb_get();
         if (!frame) return ESP_FAIL;
         int64_t age = esp_timer_get_time() - (frame->timestamp.tv_sec * 1000000LL +
@@ -218,6 +251,8 @@ static esp_err_t stream(httpd_req_t *req)
         int n = snprintf(header, sizeof(header),
                          "Content-Type: image/jpeg\r\nContent-Length: %zu\r\n\r\n", frame->len);
         int64_t before = esp_timer_get_time();
+        // Anchor to the actual start, so a late frame never creates catch-up debt.
+        if (period_us) next_us = before + period_us;
         bool ok = write_all(req, header, n) && write_all(req, (const char *)frame->buf, frame->len);
         esp_camera_fb_return(frame);
         static const char boundary[] = "\r\n--" BOUNDARY "\r\n";
@@ -225,15 +260,19 @@ static esp_err_t stream(httpd_req_t *req)
 
         int64_t now = esp_timer_get_time();
         atomic_store(&last_frame_ms, (unsigned)(now / 1000));
+        if (previous_done && now - previous_done > max_gap)
+            max_gap = now - previous_done;
+        previous_done = now;
         total_age += age;
         total_send += now - before;
         ++count;
         if (now - start < 2000000) continue;
         unsigned send_ms = total_send / count / 1000;
-        ESP_LOGI("cam", "%s %u fps, capture age %u ms, send %u ms",
+        ESP_LOGI("cam", "%s %u fps, capture age %u ms, send %u ms, longest send gap %u ms",
                  target == FRAMESIZE_VGA ? "VGA" : "QVGA",
                  (unsigned)(count * 1000000LL / (now - start)),
-                 (unsigned)(total_age / count / 1000), send_ms);
+                 (unsigned)(total_age / count / 1000), send_ms, (unsigned)(max_gap / 1000));
+        max_gap = 0;
         if (automatic) {
             bool vga = target == FRAMESIZE_VGA;
             bool change = vga ? send_ms >= 110 : (send_ms <= 25 && count >= 16);
@@ -331,6 +370,10 @@ void app_main(void)
     httpd_handle_t video = NULL;
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &heartbeat));
     settings.send_wait_timeout = 3;
+    pace_ready = xSemaphoreCreateBinary();
+    const esp_timer_create_args_t pace_args = {.callback = frame_slot_ready, .name = "frame_slot"};
+    if (!pace_ready || esp_timer_create(&pace_args, &pace_timer) != ESP_OK)
+        ESP_LOGW("cam", "Using tick-based frame pacing");
     settings.server_port = 81;
     settings.ctrl_port++;
     settings.max_open_sockets = 1;
