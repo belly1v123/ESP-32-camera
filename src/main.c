@@ -7,6 +7,7 @@
 #include "lwip/tcp.h"
 #include <string.h>
 #include "driver/ledc.h"
+#include "driver/gpio.h"
 #include <stdio.h>
 #include "esp_camera.h"
 #include "esp_event.h"
@@ -17,13 +18,14 @@
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 
-#define AP_NAME "ESP32-CAM"
-#include "ap_local.h"
+#include "camera_services.h"
 #define BOUNDARY "camframe876ab231"
 
 // GPIO4 also carries SD_MMC D1 in four-bit mode. XCLK uses timer/channel 0.
 static unsigned brightness;
 static bool vga_available;
+static atomic_bool camera_ready;
+static esp_err_t start_camera(void);
 
 static void flash_init(void)
 {
@@ -41,6 +43,7 @@ static void flash_init(void)
 
 static esp_err_t flash_set(httpd_req_t *req)
 {
+    if (!signed_in(req)) return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Sign in again");
     char query[10]; // value=100 plus terminator
     if (req->content_len || httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
         strncmp(query, "value=", 6) || !query[6])
@@ -70,13 +73,22 @@ static esp_err_t flash_set(httpd_req_t *req)
 
 static esp_err_t redirect_stream(httpd_req_t *req)
 {
+    if (!signed_in(req)) return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Sign in again");
     httpd_resp_set_status(req, "302 Found");
-    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1:81/stream");
+    struct sockaddr_in local = {0};
+    socklen_t n = sizeof local;
+    char url[64];
+    if (getsockname(httpd_req_to_sockfd(req), (struct sockaddr *)&local, &n)) return ESP_FAIL;
+    snprintf(url, sizeof url, "http://%s:81/stream", inet_ntoa(local.sin_addr));
+    httpd_resp_set_hdr(req, "Location", url);
     return httpd_resp_sendstr(req, "");
 }
 
 static esp_err_t preview(httpd_req_t *req)
 {
+    if (!signed_in(req)) return login_page(req);
+    if (start_camera()!=ESP_OK)
+        return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Camera initialization failed. Refresh to retry.");
     char initial[4];
     snprintf(initial, sizeof(initial), "%u", brightness);
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -97,14 +109,22 @@ static esp_err_t preview(httpd_req_t *req)
         "<input type=range min=0 max=100 id=flash autocomplete=off value=") != ESP_OK ||
         httpd_resp_sendstr_chunk(req, initial) != ESP_OK ||
         httpd_resp_sendstr_chunk(req,
-        "><div role=status id=msg></div><script>"
+        "><div role=status id=msg></div>"
+        "<button id=snap style='font:inherit;padding:12px 22px;border:0;border-radius:10px;background:#ffc458'>Save photo to SD</button>"
+        "<p role=status id=result></p><script>"
+        "const snap=document.querySelector('#snap'),result=document.querySelector('#result');"
+        "snap.onclick=async()=>{snap.disabled=true;result.textContent='Saving next frame...';"
+        "try{const r=await fetch('/photo',{method:'POST'});const body=await r.text();"
+        "result.textContent=r.ok?'Saved on SD: '+body:body}"
+        "catch{result.textContent='Could not confirm save. Check card before retrying.'}"
+        "finally{snap.disabled=false}};"
         "const mode=document.querySelector('#mode'),video=document.querySelector('#video');"
         "const state=document.querySelector('#state');"
         "let retry,delay=1000,started=0,epoch=0;"
         "function connect(){"
         "clearTimeout(retry);retry=null;epoch++;started=Date.now();"
         "state.textContent='Connecting...';video.removeAttribute('src');"
-        "video.src='http://192.168.4.1:81/stream?mode='+mode.value;"
+        "video.src='http://'+location.hostname+':81/stream?mode='+mode.value;"
         "}"
         "function reconnect(){"
         "if(retry)return;epoch++;video.removeAttribute('src');"
@@ -118,6 +138,7 @@ static esp_err_t preview(httpd_req_t *req)
         "const id=epoch,c=new AbortController(),timeout=setTimeout(()=>c.abort(),3000);"
         "try{"
         "const r=await fetch('/health',{cache:'no-store',signal:c.signal});"
+        "if(r.status===401){location.reload();return}"
         "const live=r.ok&&(await r.text())==='live';"
         "if(id===epoch){"
         "if(live&&video.naturalWidth){state.textContent='Live '+video.naturalWidth+' x '+video.naturalHeight;delay=1000}"
@@ -148,6 +169,7 @@ static atomic_uint last_frame_ms;
 
 static esp_err_t health(httpd_req_t *req)
 {
+    if (!signed_in(req)) return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Sign in again");
     unsigned last = atomic_load(&last_frame_ms);
     unsigned elapsed = (unsigned)(esp_timer_get_time() / 1000) - last;
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -207,6 +229,9 @@ static void wait_for_frame_slot(int64_t deadline)
 
 static esp_err_t stream(httpd_req_t *req)
 {
+    if (!signed_in(req)) return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Sign in again");
+    if (!atomic_load(&camera_ready))
+        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Open the preview first");
     atomic_store(&last_frame_ms, 0);
     unsigned period_us = 0;
     bool automatic = false;
@@ -245,6 +270,7 @@ static esp_err_t stream(httpd_req_t *req)
         if (period_us) wait_for_frame_slot(next_us);
         camera_fb_t *frame = esp_camera_fb_get();
         if (!frame) return ESP_FAIL;
+        photo_offer(frame);
         int64_t age = esp_timer_get_time() - (frame->timestamp.tv_sec * 1000000LL +
                                               frame->timestamp.tv_usec);
         char header[96];
@@ -288,24 +314,10 @@ static esp_err_t stream(httpd_req_t *req)
     }
 }
 
-static void report_radio(void)
+// Only the control server initializes the sensor, after a successful LAN login.
+static esp_err_t start_camera(void)
 {
-    wifi_country_t region = {0};
-    int8_t power = 0;
-    if (esp_wifi_get_country(&region) == ESP_OK &&
-        esp_wifi_get_max_tx_power(&power) == ESP_OK) {
-        ESP_LOGI("cam", "Region %.2s, PHY ceiling %d dBm, driver TX cap %d x 0.25 dBm",
-                 region.cc, CONFIG_ESP_PHY_MAX_TX_POWER, (int)power);
-    } else {
-        ESP_LOGW("cam", "Wi-Fi power readback unavailable");
-    }
-}
-
-
-void app_main(void)
-{
-    flash_init();
-    ESP_ERROR_CHECK(nvs_flash_init());
+    if (atomic_load(&camera_ready)) return ESP_OK;
     bool psram = esp_psram_is_initialized();
     // AI-Thinker ESP32-CAM, sensor Y2 through Y9 in increasing order.
     camera_config_t camera = {
@@ -331,30 +343,28 @@ void app_main(void)
         camera.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
         result = esp_camera_init(&camera);
     }
-    ESP_ERROR_CHECK(result);
-
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    ESP_ERROR_CHECK(esp_netif_create_default_wifi_ap() ? ESP_OK : ESP_FAIL);
-    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&init));
-    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
-    wifi_config_t config = {.ap = {
-        .ssid = AP_NAME, .password = AP_PASSWORD, .channel = 6,
-        .max_connection = 1, .authmode = WIFI_AUTH_WPA2_PSK,
-    }};
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &config));
-    // Nepal is not in this IDF country table. Keep the world-safe limits.
-    ESP_ERROR_CHECK(esp_wifi_set_country_code("01", false));
-    ESP_ERROR_CHECK(esp_wifi_start());
-    report_radio();
+    if (result!=ESP_OK) return result;
     ESP_LOGI("cam", "PSRAM %u bytes, buffers %u, JPEG setting %d",
              (unsigned)esp_psram_get_size(), (unsigned)camera.fb_count, camera.jpeg_quality);
+
+    atomic_store(&camera_ready,true);
+    return ESP_OK;
+}
+
+void app_main(void)
+{
+    flash_init();
+    ESP_ERROR_CHECK(nvs_flash_init());
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    // Keep the OV2640 powered down and its clock off during initial association.
+    ESP_ERROR_CHECK(gpio_set_direction(GPIO_NUM_32, GPIO_MODE_OUTPUT));
+    ESP_ERROR_CHECK(gpio_set_level(GPIO_NUM_32, 1));
 
     httpd_handle_t server = NULL;
     httpd_config_t settings = HTTPD_DEFAULT_CONFIG();
     settings.lru_purge_enable = true;
+    settings.stack_size = 8192;
     const httpd_uri_t page = {.uri = "/", .method = HTTP_GET, .handler = preview};
     const httpd_uri_t feed = {.uri = "/stream", .method = HTTP_GET, .handler = stream};
     const httpd_uri_t control = {.uri = "/flash", .method = HTTP_POST, .handler = flash_set};
@@ -362,6 +372,8 @@ void app_main(void)
     const httpd_uri_t heartbeat = {.uri = "/health", .method = HTTP_GET, .handler = health};
     settings.max_open_sockets = 3;
     ESP_ERROR_CHECK(httpd_start(&server, &settings));
+    network_start(server);
+    photo_start(server);
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &page));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &control));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &redirect));
@@ -379,5 +391,5 @@ void app_main(void)
     settings.max_open_sockets = 1;
     ESP_ERROR_CHECK(httpd_start(&video, &settings));
     ESP_ERROR_CHECK(httpd_register_uri_handler(video, &feed));
-    ESP_LOGI("cam", "Join " AP_NAME " and open http://192.168.4.1/");
+    ESP_ERROR_CHECK(xTaskCreate(network_loop,"provision",6144,NULL,4,NULL)==pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 }

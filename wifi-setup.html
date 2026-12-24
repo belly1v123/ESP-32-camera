@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>ESP32-CAM USB setup</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:5vh 18px;background:#10171e;color:#eef5ff;font:16px/1.5 system-ui}
+main{max-width:510px;margin:auto}small{color:#ffcc72;letter-spacing:.12em;font-weight:700}
+h1{font-size:2rem;margin:6px 0}p{color:#b7c7d8;margin:8px 0 18px}
+section{background:#192633;border:1px solid #324554;border-radius:18px;padding:22px;margin:16px 0}
+input,button{font:inherit;width:100%;border-radius:9px;padding:11px 14px;border:1px solid #536779}
+input{background:#10171e;color:white;margin:5px 0 14px}
+button{cursor:pointer;background:#ffcf76;color:#15202c;font-weight:650;border:0}
+button:disabled{opacity:.55;cursor:default}#usb{background:#c3e1fa}
+a{color:#9becd7;font-size:1.2rem}#status{margin:12px 0 0;color:#ebf1f6}
+.bar{display:flex;gap:8px;align-items:center}.bar strong{margin-right:auto}.bar button{width:auto;background:#31495c;color:white;padding:6px 10px;font-size:14px}
+#log{height:clamp(150px,26vh,320px);background:#09141d;overflow:auto;padding:12px;color:#aeefd7;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 Consolas,monospace;border-radius:8px}
+#log:empty:before{content:'Waiting for messages...';color:#91a5b9}
+#detail{color:#ffcf76}#notice{font-weight:400;letter-spacing:0;color:#b7c7d8}
+@media(min-width:940px){main{max-width:1120px;display:grid;grid-template-columns:420px 1fr;column-gap:24px}main>*{grid-column:1}#panel{grid-column:2;grid-row:4/7;align-self:start;position:sticky;top:20px}#log{height:400px}}
+.secret{position:relative;margin:5px 0 14px}
+.secret input{display:block;margin:0;padding-right:80px}
+.secret input::-ms-reveal{display:none}
+.secret button{position:absolute;right:4px;top:4px;bottom:4px;width:68px;padding:0;background:#31495c;color:white;font-size:14px}
+.secret button:focus-visible{outline:2px solid #ffcf76}
+</style>
+<main>
+<small>ESP32-CAM / USB SETUP</small>
+<h1>Connect your camera</h1>
+<p>Stay on your home Wi-Fi. Plug in the camera by USB, close Serial Monitor, then select the camera COM port in desktop Chrome or Edge.</p>
+<section>
+<button id="usb">Connect USB &amp; find camera</button>
+<div id="status" role="status">Waiting for USB</div>
+<a id="link" target="_blank" rel="noopener noreferrer" hidden></a>
+</section>
+<section id="panel">
+<div class="bar"><strong>Live USB log</strong><button id="copy">Copy log</button><button id="clear">Clear</button></div>
+<pre id="log" tabindex="0" aria-label="Live USB log"></pre>
+<div id="detail" role="status">Connect USB, then tap RST to see startup messages.</div>
+<small id="notice">115200 baud / last 250 lines / this tab only</small>
+</section>
+<form autocomplete="off" novalidate>
+<section>
+<label>2.4 GHz Wi-Fi name<input id="ssid" required maxlength="32" spellcheck="false" autocapitalize="none"></label>
+<label for="pw">Wi-Fi password</label><div class="secret"><input id="pw" required type="password" maxlength="63" autocomplete="new-password" spellcheck="false" autocapitalize="none"><button type="button" id="pwToggle" aria-controls="pw">Show</button></div>
+<label for="cam">Choose a separate camera password</label><div class="secret"><input id="cam" required type="password" maxlength="63" autocomplete="new-password" spellcheck="false" autocapitalize="none"><button type="button" id="camToggle" aria-controls="cam">Show</button></div>
+<p>Use 8-63 bytes for each password. Only the camera receives these details, over USB. Use the camera password when opening the preview.</p>
+<label style="display:flex;gap:10px;align-items:center"><input id="mixed" type="checkbox" style="width:20px;height:20px;margin:0;flex:none">WPA/WPA2 Personal compatibility</label>
+<p>For older mixed networks. Allows less secure WPA for this network and prefers stronger security where available.</p>
+<div id="formError" role="alert" style="color:#ffcf76;margin-bottom:12px"></div>
+<button id="send" disabled>Save and connect</button>
+</section>
+</form>
+<p>Already set up? Connect USB to find the current link without entering passwords again. Close this tab before uploading firmware.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id),statusText=$('status'),usb=$('usb'),link=$('link'),send=$('send');
+function showPassword(id,visible){
+ const input=$(id),button=$(id+'Toggle');
+ input.type=visible?'text':'password';
+ button.textContent=visible?'Hide':'Show';
+ button.setAttribute('aria-label',button.textContent+(id==='pw'?' Wi-Fi password':' camera password'));
+}
+for(const id of ['pw','cam']){
+ showPassword(id,false);
+ $(id+'Toggle').onclick=()=>showPassword(id,$(id).type==='password');
+}
+function maskBoth(){showPassword('pw',false);showPassword('cam',false)}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)maskBoth()});
+const encoder=new TextEncoder();
+let port,reader,active=false,busy=false,watchdog,poll,ignoreIP=false;
+const output=$('log'),detail=$('detail'),events=[];
+let reason='',previous='',priority=0;
+const reasons={2:'Authentication expired',15:'Wi-Fi handshake timed out. Check the router password and 2.4 GHz security mode',200:'Router beacons lost',201:'Network not found. Check the name and 2.4 GHz coverage',202:'Authentication failed. Check router security and Wi-Fi password',203:'Router association failed',204:'Handshake timed out. Check signal and security settings',205:'Connection failed',210:'No compatible security mode',211:'Network security below the selected minimum',212:'Signal below threshold'};
+function append(msg){
+ if(previous===msg&&/^CAM (WAIT|IP )/.test(msg))return;
+ previous=msg;
+ const pinned=output.scrollHeight-output.clientHeight-output.scrollTop<24;
+ events.push(new Date().toTimeString().slice(0,8)+'  '+msg.slice(0,360));
+ if(events.length>250)events.shift();
+ output.textContent=events.join('\n');
+ if(pinned)output.scrollTop=output.scrollHeight;
+}
+$('clear').onclick=()=>{events.length=0;previous='';output.textContent='';$('notice').textContent='Log cleared'};
+$('copy').onclick=async()=>{
+ try{await navigator.clipboard.writeText(events.join('\n'));$('notice').textContent='Log copied'}
+ catch{const r=document.createRange();r.selectNodeContents(output);getSelection().removeAllRanges();getSelection().addRange(r);$('notice').textContent='Press Ctrl+C to copy the selected log'}
+};
+function incoming(raw){
+ const t=raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g,'').replace(/[\x00-\x1f\x7f]/g,'').trim();
+ // Never log outgoing data, command echoes, unstructured text or credential fields.
+ if(!t||/CAMSET|CAMIP|pass(?:word|phrase|wd)?|p[sw]k|pwd|ssid|credential|auth(?:orization)?\s*[:=]|secret|token|cookie|key\s*[:=]|\b[0-9a-f]{16,}\b/i.test(t))return;
+ const protocol=/^CAM (?:READY|WAIT|TRY|PROFILE (?:MIXED|STANDARD)|AP MODE (?:WPA|WPA2|WPA3|WPA\/WPA2|WPA2\/WPA3|OTHER)|CONFIG OK|LINK [0-9]{1,2}|RSSI -[0-9]{1,3}|DHCP TIMEOUT|SAVED|FAILED|STORAGE|INVALID|IP \d{1,3}(?:\.\d{1,3}){3}|DISCONNECT \d{1,3}|ERROR ESP_[A-Z0-9_]+)$/;
+ const diagnostic=/^(?:[IEWVD] \(\d+\) [\w. -]+:|ets (?:Jun|Jul)|rst:0x|boot:0x|configsip:|load:0x|entry 0x|mode:[A-Z]|Brownout detector|Guru Meditation Error|ESP_ERROR_CHECK failed|abort\(\) was called|Backtrace:)/;
+ if(!protocol.test(t)&&!diagnostic.test(t))return;
+ // The driver repeats this warning while a connection is pending.
+ if(/^W \(\d+\) wifi:Haven't to connect to a suitable AP now!$/.test(t))return;
+ append(t);
+ const code=t.match(/^CAM DISCONNECT (\d+)$/)||t.match(/\bwifi\w*\s*:.*?\breason(?: code)?[ :=]+(\d{1,3})\b/i);
+ if(code){
+  const n=Number(code[1]);
+  if(n===36 && ignoreIP && !busy)return;
+  const rank=[15,202,204,210,211,212].includes(n)?3:n===205||n===36?1:2;
+  if(rank<priority)return;
+  priority=rank;
+  reason='Reason '+code[1]+' - '+(reasons[code[1]]||'Wi-Fi disconnected');
+  detail.textContent=reason;link.hidden=true;
+  if(!busy&&!ignoreIP)message('Wi-Fi disconnected. Waiting for camera.');
+ }else if(t.startsWith('CAM ERROR ')){reason=t.slice(10);detail.textContent=reason}
+ else if(t==='CAM READY'){priority=0;reason='';detail.textContent='Camera ready';link.hidden=true}
+ else if(t==='CAM TRY'){priority=0;reason='';detail.textContent='Connecting to the router...'}
+ else if(t==='CAM CONFIG OK'){detail.textContent='Wi-Fi settings verified in the driver. Joining network...'}
+ else if(t.startsWith('CAM LINK ')){reason='';priority=0;detail.textContent='Authenticated on channel '+t.slice(9)+'. Waiting for an IP address...'}
+ else if(t==='CAM DHCP TIMEOUT'){reason='Wi-Fi connected, but DHCP did not assign an IP address.';priority=4;detail.textContent=reason}
+ else if(t==='CAM FAILED'){detail.textContent=reason?'Connection failed. '+reason:'No IP within 30 seconds. No disconnect code received.'}
+ else if(t==='CAM INVALID')detail.textContent='Camera rejected the setup format.';
+ else if(t==='CAM STORAGE')detail.textContent='Device could not save settings.';
+ else if(t.startsWith('CAM IP ')&&!ignoreIP){priority=0;reason='';detail.textContent='Wi-Fi connected';}
+ if(protocol.test(t))line(t);
+}
+
+function message(text){statusText.textContent=text}
+function reset(){clearTimeout(watchdog);busy=false;send.disabled=!active}
+function linkIP(ip){
+ if(ignoreIP||ip.split('.').some(x=>Number(x)>255))return;
+ reset();message('Wi-Fi connected. Open on the same local network');link.href='http://'+ip+'/';link.textContent=link.href;link.hidden=false;
+}
+function line(text){
+ const match=text.match(/CAM IP (\d{1,3}(?:\.\d{1,3}){3})$/);
+ if(match)return linkIP(match[1]);
+ if(text.endsWith('CAM TRY'))message('Testing Wi-Fi. Allow 30 seconds.');
+ if(text.endsWith('CAM SAVED')){ignoreIP=false;message('Saved. Reading address...')}
+ if(text.endsWith('CAM FAILED')||text.endsWith('CAM STORAGE')||text.endsWith('CAM INVALID')){
+   reset();ignoreIP=true;message(text.endsWith('CAM STORAGE')?'Device storage failed. Settings were not confirmed.':'Could not save. Check network name, passwords and 2.4 GHz coverage. Previous saved settings retained.');
+ }
+ if(text==='CAM WAIT'&&!busy&&!ignoreIP){link.hidden=true;message('USB connected. No IP yet. Fill in all three fields and click Save and connect.')}
+}
+async function write(s){
+ const writer=port.writable.getWriter();
+ try{await writer.write(encoder.encode('\n'+s+'\n'))}finally{writer.releaseLock()}
+}
+async function read(){
+ const decoder=new TextDecoder();let pending='';
+ reader=port.readable.getReader();
+ try{
+  while(true){
+   const {value,done}=await reader.read();if(done)break;
+   pending+=decoder.decode(value,{stream:true});
+   const lines=pending.split('\n');pending=lines.pop().slice(-512);
+   for(const t of lines)incoming(t);
+  }
+ }catch{}finally{
+  reader.releaseLock();clearInterval(poll);active=false;reset();usb.disabled=false;
+  append('USB disconnected');link.hidden=true;message('USB disconnected. Reconnect to check the address.');try{await port.close()}catch{}
+ }
+}
+if(!navigator.serial){usb.disabled=true;message('Open this file in desktop Chrome or Edge with Web Serial enabled.')}
+usb.onclick=async()=>{
+ usb.disabled=true;ignoreIP=false;
+ try{
+  port=await navigator.serial.requestPort();await port.open({baudRate:115200});
+  await port.setSignals({dataTerminalReady:false,requestToSend:false});
+  active=true;append('USB connected at 115200 baud');detail.textContent='Tap RST for startup messages, or try Save and connect.';message('USB connected. Waiting for camera...');read();
+  poll=setInterval(()=>{if(!busy&&!ignoreIP)write('CAMIP').catch(()=>{})},2500);
+  setTimeout(()=>{if(active&&!busy)send.disabled=false},3000);
+ }catch{usb.disabled=false;message('Select the camera port and close any other serial tools.');try{await port?.close()}catch{}}
+};
+function hex(bytes){return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')}
+document.querySelector('form').onsubmit=async e=>{
+ e.preventDefault();if(!active||busy)return;
+ const fields=['ssid','pw','cam'].map(id=>encoder.encode($(id).value));
+ const error=$('formError');
+ error.textContent='';
+ const labels=['Wi-Fi name','Wi-Fi password','Camera password'];
+ const invalid=fields.findIndex((v,i)=>v.length<(i?8:1)||v.length>(i?63:32)||v.includes(0));
+ if(invalid>=0||$('pw').value===$('cam').value){
+  const issue=invalid>=0?labels[invalid]+' must be '+(invalid?'8-63':'1-32')+' bytes.':'Choose a camera password different from the Wi-Fi password.';
+  error.textContent='Not sent. '+issue;append('Setup not sent. '+issue);
+  fields.forEach(v=>v.fill(0));return;
+ }
+ maskBoth();busy=true;send.disabled=true;ignoreIP=true;link.hidden=true;
+ priority=0;reason='';detail.textContent='Waiting for the camera to acknowledge setup.';append('Setup requested');message('Sending settings over USB...');
+ watchdog=setTimeout(()=>{reset();ignoreIP=false;append('No confirmation received');message('No confirmation. Check the port and retry.')},42000);
+ try{await write(($('mixed').checked?'CAMSETMIXED ':'CAMSET ')+fields.map(hex).join(' '))}
+ catch{reset();append('USB write failed');message('USB write failed. Reconnect and retry.')}
+ finally{$('pw').value='';$('cam').value='';fields.forEach(b=>b.fill(0))}
+};
+</script>
+</html>
