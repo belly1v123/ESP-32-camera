@@ -52,4 +52,4 @@ For a snapshot, insert a FAT32 microSD card with power disconnected. Start the c
 
 The setup form keeps passwords out of source code. Saved settings are unencrypted in device storage, and flashing a new build may leave them intact. Protect physical access to the board. The viewer uses HTTP and a session cookie. Use a trusted LAN, sign in again after restart and never forward ports 80 or 81 to the internet.
 
-[Connect directly to the camera instead](https://github.com/belly1v123/ESP-32-camera/tree/main)
+[Connect directly to the camera instead](https://github.com/belly1v123/ESP-32-camera/tree/hotspot-setup)
