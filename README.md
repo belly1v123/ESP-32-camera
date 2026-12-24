@@ -71,7 +71,7 @@ Wait for **Live**, then press **Save photo to SD** once. The camera saves the ne
 
 The gallery recognizes root filenames consisting of P, seven uppercase hexadecimal digits and .JPG. It checks JPEG boundary markers and limits reads to 1 MiB per photo. A matching file copied onto the card can also qualify. Use a dedicated card.
 
-**Verification at project pause.** Both firmware versions built locally. Snapshot controls and the gallery were tested with simulated responses, including Chrome checks for pagination, links, empty results and errors. Physical card writes, viewing and download integrity still need confirmation. To check, save a frame, find its filename, view it, download it and compare the copy with the original on the powered-off board's removed card.
+**Test results.** Both firmware versions built locally. Snapshot controls and the gallery were tested with simulated responses, including Chrome checks for pagination, links, empty results and errors. Physical card writes, viewing and download integrity still need confirmation. To check, save a frame, find its filename, view it, download it and compare the copy with the original on the powered-off board's removed card.
 
 ## Security
 
@@ -99,12 +99,11 @@ Substitute another tag or commit for `aee392e` to inspect it. Open the new folde
 
 ## Optional GitHub publication
 
-The project is local. Before publication, verify the gallery on hardware, review `git diff -- src/main.c src/photo.c`, and commit those files separately if approved. Update the gallery status above. Review both branches, tags and reachable history for secrets, including old versions. Check `git ls-files`, `git status --short` and `git remote`. Keep private material out of Git.
+Before publishing the gallery, test it on the camera, review `git diff -- src/main.c src/photo.c`, and commit those files separately. Update the gallery status above. Review both branches, tags and reachable history for secrets, including old versions. Check `git ls-files`, `git status --short` and `git remote`. Keep private material out of Git.
 
-Only after that review and explicit approval, create an empty private repository, substitute its URL below and run the commands from the project folder. Skip adding origin if it already exists and has been verified.
+Verify the destination and repository visibility before pushing. If this checkout has no remote, create a private repository and use `git remote add origin YOUR_REPOSITORY_URL` with its actual URL. Run only the commands for the branches and tags you intend to publish.
 
 ```powershell
-git remote add origin <repository-url>
 git push -u origin main
 git push -u origin router-setup
 git push origin stable-preview steady-15-test
