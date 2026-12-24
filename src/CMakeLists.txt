@@ -1,1 +1,1 @@
-idf_component_register(SRCS "main.c" INCLUDE_DIRS "." REQUIRES esp_timer lwip esp_driver_ledc esp_wifi esp_http_server esp_psram nvs_flash esp_netif esp_event)
+idf_component_register(SRCS "main.c" "photo.c" INCLUDE_DIRS "." REQUIRES fatfs sdmmc esp_driver_sdmmc esp_hw_support esp_timer lwip esp_driver_ledc esp_wifi esp_http_server esp_psram nvs_flash esp_netif esp_event)

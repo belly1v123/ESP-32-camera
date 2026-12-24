@@ -40,8 +40,9 @@ closing the browser does not turn off the LED. The LED can get hot at high
 brightness. The video now runs on http://192.168.4.1:81/stream and the
 original /stream address redirects there.
 
-GPIO4 is also the microSD D1 signal. Avoid four-bit SD mode if adding card
-support later. The flash uses LEDC timer 1 and channel 1 at 5 kHz.
+Insert a FAT32 microSD card with power off. During live preview, tap **Save photo to SD** for one JPEG at the current stream resolution. The page shows the filename in the card root after saving. Wait for confirmation before powering off to remove the card. The firmware never formats the card. Anyone connected to the camera AP can request a snapshot.
+
+One-bit SD mode leaves GPIO4 available for the LED. The flash uses LEDC timer 1 and channel 1 at 5 kHz.
 
 
 ## Steady preview and recovery

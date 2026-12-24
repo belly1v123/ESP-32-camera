@@ -9,6 +9,7 @@
 #include "driver/ledc.h"
 #include <stdio.h>
 #include "esp_camera.h"
+#include "photo.h"
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -97,7 +98,15 @@ static esp_err_t preview(httpd_req_t *req)
         "<input type=range min=0 max=100 id=flash autocomplete=off value=") != ESP_OK ||
         httpd_resp_sendstr_chunk(req, initial) != ESP_OK ||
         httpd_resp_sendstr_chunk(req,
-        "><div role=status id=msg></div><script>"
+        "><div role=status id=msg></div>"
+        "<button id=snap style='font:inherit;padding:12px 22px;border:0;border-radius:10px;background:#ffc458'>Save photo to SD</button>"
+        "<p role=status id=result></p><script>"
+        "const snap=document.querySelector('#snap'),result=document.querySelector('#result');"
+        "snap.onclick=async()=>{snap.disabled=true;result.textContent='Saving next frame...';"
+        "try{const r=await fetch('/photo',{method:'POST',signal:AbortSignal.timeout(12000)});const body=await r.text();"
+        "result.textContent=r.ok?'Saved on SD: '+body:body}"
+        "catch{result.textContent='Could not confirm save. Check card before retrying.'}"
+        "finally{snap.disabled=false}};"
         "const mode=document.querySelector('#mode'),video=document.querySelector('#video');"
         "const state=document.querySelector('#state');"
         "let retry,delay=1000,started=0,epoch=0;"
@@ -245,6 +254,7 @@ static esp_err_t stream(httpd_req_t *req)
         if (period_us) wait_for_frame_slot(next_us);
         camera_fb_t *frame = esp_camera_fb_get();
         if (!frame) return ESP_FAIL;
+        photo_offer(frame);
         int64_t age = esp_timer_get_time() - (frame->timestamp.tv_sec * 1000000LL +
                                               frame->timestamp.tv_usec);
         char header[96];
@@ -361,7 +371,11 @@ void app_main(void)
     const httpd_uri_t redirect = {.uri = "/stream", .method = HTTP_GET, .handler = redirect_stream};
     const httpd_uri_t heartbeat = {.uri = "/health", .method = HTTP_GET, .handler = health};
     settings.max_open_sockets = 3;
+    size_t original_stack = settings.stack_size;
+    settings.stack_size = 8192;
     ESP_ERROR_CHECK(httpd_start(&server, &settings));
+    photo_start(server);
+    settings.stack_size = original_stack;
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &page));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &control));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &redirect));
