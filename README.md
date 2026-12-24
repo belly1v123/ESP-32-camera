@@ -11,12 +11,12 @@ Join **ESP32-CAM** on your phone and open [http://192.168.4.1/](http://192.168.4
 Use an AI-Thinker ESP32-CAM with its camera module and PSRAM, an MB programmer, a Micro-USB data cable and stable 5 V power. USB supplies power and serial programming. Video travels over Wi-Fi.
 
 1. Open the folder containing `platformio.ini` in VS Code with PlatformIO IDE installed.
-2. If `src/ap_local.h` is missing, copy `src/ap_local.example.h` to that filename. Set `AP_PASSWORD` in the local copy to a unique password of 8–63 ASCII characters. Keep the local file and compiled firmware private.
+2. Choose a unique hotspot name (SSID) by editing `AP_NAME` in `src/main.c`. Use 1–31 plain ASCII characters for a name that fits with a trailing zero. The default is **ESP32-CAM**. This name is visible to nearby devices and appears in tracked source. For the password, copy `src/ap_local.example.h` to `src/ap_local.h` if that file is missing. Set `AP_PASSWORD` in the ignored local header to a unique password of 8–63 ASCII characters. Never put the password in the example or commit the local header. Keep compiled firmware private.
 3. Select **esp32cam → Build**. The first build downloads ESP-IDF dependencies, so do this while online.
 4. Connect the MB base. Identify its port under **PlatformIO Home → Devices**, select it, close Serial Monitor and click **Upload**. Reset the board with IO0 released.
-5. Join the hotspot using your chosen password. Accept the phone's **Stay connected** prompt if it warns about missing internet. Open the address above using HTTP.
+5. Select the SSID you configured on your phone and enter the hotspot password from `src/ap_local.h`. Accept the phone's **Stay connected** prompt if it warns about missing internet. Open the address above using HTTP.
 
-Anyone who joins the hotspot can watch, control the LED and access available photos. The page uses unencrypted HTTP. Changing the password requires another build and upload.
+Anyone who joins the hotspot can watch, control the LED and access available photos. The page uses unencrypted HTTP. Changing either setting requires another build and upload.
 
 ## Preview controls
 
@@ -43,7 +43,7 @@ Use a dedicated card. The gallery looks in the card root for names like `P123ABC
 ## Troubleshooting
 
 - **Upload waits at Connecting** — Hold IO0/BOOT, tap RST and release IO0 when writing starts. If needed, disconnect power and remove the card before retrying.
-- **Page stops updating** — Check that the phone stayed on ESP32-CAM. Close other viewers, wait for automatic reconnection and refresh if needed.
+- **Page stops updating** — Check that the phone stayed on your chosen hotspot. Close other viewers, wait for automatic reconnection and refresh if needed.
 - **Only Fast appears** — VGA startup was unavailable. Check camera and PSRAM startup messages at 115200 baud.
 - **Card error or missing photo** — Check FAT32 readability and free space on a computer. Restart with the card inserted, then refresh the list.
 
