@@ -1,106 +1,111 @@
-# AI-Thinker ESP32-CAM browser preview
+# AI-Thinker ESP32-CAM | Live preview and microSD photos
 
-The MB Micro-USB base provides power and serial programming. Video travels
-over the board's 2.4 GHz Wi-Fi network. It does not appear as a USB webcam.
+**Checked-out version — main (direct hotspot)**
 
-1. Open this folder in VS Code with PlatformIO IDE. Select esp32cam and
-   click Build (check mark). The first build downloads ESP-IDF components.
-2. Connect the MB with a data-capable Micro-USB cable. In PlatformIO Home >
-   Devices, identify the COM port that appears when you connect the board.
-3. Select that port in PlatformIO and click Upload (right arrow) when ready
-   to replace the current firmware. Alternatively use the PlatformIO terminal
-   with the confirmed port in place of COM7 in the command below.
+The camera sends live MJPEG video over 2.4 GHz Wi-Fi to one browser viewer. The MB Micro-USB base supplies power and a serial connection for uploading firmware and setup. Video does not appear as a USB webcam.
 
-       pio run -e esp32cam -t upload --upload-port COM7
+## Choose a connection
 
-4. If stuck at Connecting, hold IO0/BOOT, tap RST and release IO0 when
-   writing begins. After upload, tap RST with IO0 released. Open Serial
-   Monitor at 115200 baud and look for the preview address.
-5. Join ESP32-CAM with password <see src/ap_local.h>. Stay connected if warned
-   there is no internet. Open http://192.168.4.1/ in one browser tab.
-   For direct MJPEG use http://192.168.4.1/stream instead. Close the
-   previous viewer before switching. Refresh to reconnect.
+| | `main` — direct hotspot | `router-setup` — experimental |
+|---|---|---|
+| Connect | Join the camera's **ESP32-CAM** network | Keep your phone on the same LAN as the camera |
+| Open | [Camera preview](http://192.168.4.1/) | Open the address shown by **WiFi Setup** |
+| Access | Everyone on the camera hotspot can use the controls | Sign in with a separate camera password |
+| Photos | Save to SD. The local gallery preview adds viewing and downloads | Save to SD and read the card on a computer |
+| Hardware results | Live preview, mode switching and LED control worked on the tested setup | One board obtained an IP but video stalled and reconnected. The other failed Wi-Fi authentication |
 
-Balanced uses 640 x 480 JPEG when VGA initialization succeeds with PSRAM.
-Choose 320 x 240 Fast to reduce bandwidth. Switching modes reconnects
-the video. Only Fast is offered if VGA is unavailable. Normal VGA startup
-uses two buffers and favors the latest frame. The fallback uses
-one with internal RAM if PSRAM is unavailable. To change the WPA2 password,
-edit AP_PASSWORD in src/ap_local.h (8 to 63 ASCII characters), rebuild and
-upload again. Anyone with the password in range can view the feed.
+Start with **main** for direct viewing. The versions are separate firmware builds. Changing Git branches leaves the board running its last upload.
 
-PlatformIO places build files under its core directory to keep spaces
-out of the ESP-IDF build path. The sources stay in this folder.
+## What you need
 
-## Flash brightness
+- AI-Thinker ESP32-CAM with camera module and PSRAM, ESP32-CAM MB serial base, a Micro-USB **data** cable and stable 5 V USB power.
+- VS Code with PlatformIO IDE. The project selects environment `esp32cam`, Espressif32 7.0.1 and ESP-IDF. Allow internet access for the first dependency download. Build before joining the camera hotspot.
+- A browser for viewing. Router provisioning uses a Windows PC with desktop Chrome or Edge and Web Serial.
+- Optional FAT32 microSD card for photos. Insert or remove it **only with power disconnected**. Preview works without a card.
 
-Use the slider below the preview to adjust the white LED from 0 to 100%.
-It starts off at boot. Set it back to 0% before leaving the page because
-closing the browser does not turn off the LED. The LED can get hot at high
-brightness. The video now runs on http://192.168.4.1:81/stream and the
-original /stream address redirects there.
+## Build and upload
 
-Insert a FAT32 microSD card with power off. During live preview, tap **Save photo to SD** for one JPEG at the current stream resolution. The page shows the filename in the card root after saving. Wait for confirmation before powering off to remove the card. The firmware never formats the card. Anyone connected to the camera AP can request a snapshot.
+1. Open the folder containing `platformio.ini` in VS Code. Check the branch with `git status -sb`. For a different version, see [Local recovery](#local-recovery).
+2. **Main only** — if `src/ap_local.h` is missing, copy `src/ap_local.example.h` to that name. Set `AP_PASSWORD` in the private copy to a unique 8–63 character ASCII password. Keep an existing local header if you want the same hotspot password.
+3. In PlatformIO select **esp32cam → Build**. Both branches share a build directory under the PlatformIO core folder. Build one version at a time. Run **Clean** before rebuilding after a branch change.
+4. Connect the MB base. In **PlatformIO Home → Devices**, identify the COM port that appears. Close Serial Monitor and any USB setup tab using that port. Select the confirmed port and click **Upload** to replace the board firmware.
+5. If upload waits at **Connecting**, hold IO0/BOOT, tap RST and release IO0 when writing begins. After upload, reset with IO0 released. If the card interferes with bootloader entry, power off, remove it and retry. Power off again before reinserting it.
 
-One-bit SD mode leaves GPIO4 available for the LED. The flash uses LEDC timer 1 and channel 1 at 5 kHz.
+Equivalent PlatformIO terminal commands (replace `COM7` with your actual port)
 
+```powershell
+pio run -e esp32cam
+pio run -e esp32cam -t upload --upload-port COM7
+```
 
-## Steady preview and recovery
+## Connect on main
 
-Balanced stays at 640 x 480. Fast stays at 320 x 240. Only Auto switches
-resolution. Auto starts at VGA. Two consecutive windows averaging at least
-110 ms per frame send trigger Fast. Six windows averaging 25 ms or less
-with at least 16 frames each trigger a VGA retry. Windows span at least
-two seconds. These are initial thresholds for testing, not measured phone
-latency. Switching sizes can interrupt video briefly.
+Join **ESP32-CAM** using the password from your private header. Stay connected if the phone warns about no internet. Open **http://192.168.4.1/** in one tab. For a raw MJPEG viewer, close the preview first and use `http://192.168.4.1/stream` (redirects to port 81). No router setup is needed.
 
-The page checks for recent successful frame writes every two seconds.
-If the stream fails or stops making progress, it retries with backoff of
-1, 2, 4 and then 8 seconds. Stay on the camera Wi-Fi. Refresh if the
-browser stops rendering despite the board still sending frames.
-The LED remains independently controlled. A long Wi-Fi outage can pause
-video. There is no multi-second recording or playback buffer.
+## Connect on router-setup
 
-At 115200 baud, check startup for PSRAM bytes and the Wi-Fi driver cap
-in units of 0.25 dBm (80 means 20 dBm). This is a limit, not measured
-radiated power. The PHY build ceiling was already 20 dBm. The installed
-ESP-IDF has no NP profile, so the board uses world-safe 01 on channel 6.
-The serial log prints capture age, send time and send FPS. None measures
-the delay to the phone display.
+1. Leave USB connected and close Serial Monitor. Double-click **WiFi Setup.cmd**. The launcher uses PlatformIO Python to serve the setup page on a temporary loopback port. Open the printed local URL in Chrome or Edge if needed.
+2. Click **Connect USB & find camera** and select the board's COM port. **Live USB log** shows startup and connection events at 115200 baud. Use **Clear** for a fresh attempt or **Copy log** to review it privately.
+3. Enter the 2.4 GHz Personal network name (1–32 UTF-8 bytes), Wi-Fi password and a different camera password (8–63 bytes each). **Show** reveals each password independently. Click **Save and connect** and allow about 30 seconds. Details travel over USB.
+4. Look for `CAM IP`. Open the displayed `http://<camera-ip>/` on the same LAN and sign in with the **camera password**. The board saves settings after obtaining an IP. Reopen USB setup if the IP changes or to replace the settings. Close the tab and press Ctrl+C in the launcher when done.
+5. If no IP appears, check `CAM DISCONNECT` for the reason code and `CAM RSSI` for signal strength when available. An IP confirms network access only. Guest isolation may block viewing. On one tested board, VGA sensor writes failed, the camera fell back to QVGA and video sends stalled even with an IP. The cause remains unresolved.
 
-For a repeatable test, point the camera at a running stopwatch. Photograph
-the original stopwatch and phone preview together with another device.
-Subtract the preview time from the original. Repeat at least ten times
-using the same phone, distance, lighting, LED setting and camera angle.
-Compare median and worst delay, then count pauses longer than one second
-over five minutes and record the longest pause. Try Balanced first.
+## Use the preview
 
-## Steady VGA comparison
+| Mode | Behavior |
+|---|---|
+| Balanced | Default 640 × 480 when VGA is available |
+| Steady | Fixed 640 × 480 with a 15 fps target. Actual speed depends on capture and Wi-Fi |
+| Fast | Fixed 320 × 240 for lower bandwidth. May be the only option if VGA initialization fails |
+| Auto | Starts at VGA and changes resolution according to frame send times |
 
-Steady stays at 640 x 480 with a single 15 fps target (66.67 ms minimum
-between send starts). Both /stream?mode=steady15 and /stream?mode=steady
-on port 81 use this same target. Balanced remains the default and uses
-the same JPEG quality. A late frame resets the schedule without a burst.
-Actual frame rate depends on capture, Wi-Fi and phone performance.
-Capture continues while waiting, so any heat reduction is uncertain.
+Changing modes reconnects video briefly. The page retries a stalled stream with increasing delays up to eight seconds. Refresh if the picture stays frozen. Use one viewer at a time.
 
-Compare Balanced and Steady for five minutes each with the LED off, same
-scene and phone position. Count visible pauses and reconnects. At 115200
-baud compare longest send gap in each two-second window. This is measured
-between completed frame writes on the board. The phone may display later.
-If Balanced already runs below 15 fps, the cap may offer little benefit.
+**Flash brightness** controls the white LED from 0 to 100%. It starts off. Return it to zero before leaving the page. Closing the tab can leave the LED on, and high brightness produces heat.
 
-To restore the previous build, extract pre-steady.zip into a separate
-folder and open that folder with PlatformIO. The archive includes the
-local AP password in the source. Keep it private.
+## Save and retrieve photos
 
+Wait for **Live**, then press **Save photo to SD** once. The camera saves the next JPEG at the current stream resolution in the card root, for example `P123ABCD.JPG`. Keep power connected until the filename appears. If saving fails, check free space and FAT32 readability on a computer. Restart with the card inserted. One-bit SD mode keeps GPIO4 available for the LED. The firmware does not format the card, delete saved photos or record video.
 
+**SD Photos — pending local changes on main.** The gallery is absent from the committed snapshot firmware at `aee392e` and from `router-setup`. With the gallery build uploaded, click **Load photos** below the preview. Use **Previous** and **Next** for pages of up to ten filenames. **View** opens a new tab. **Download** saves a copy on your device. Click **Refresh** after saving. Directory order may differ from capture order.
+
+The gallery recognizes root filenames consisting of P, seven uppercase hexadecimal digits and .JPG. It checks JPEG boundary markers and limits reads to 1 MiB per photo. A matching file copied onto the card can also qualify. Use a dedicated card.
+
+**Verification at project pause.** Both firmware versions built locally. Snapshot controls and the gallery were tested with simulated responses, including Chrome checks for pagination, links, empty results and errors. Physical card writes, viewing and download integrity still need confirmation. To check, save a frame, find its filename, view it, download it and compare the copy with the original on the powered-off board's removed card.
+
+## Security
+
+Use trusted local networks only. HTTP traffic is unencrypted. Never forward ports 80 or 81 to the internet. Router credentials and camera settings reside in unencrypted device storage. Protect physical USB access. Reflashing may leave stored settings intact. Review logs for private details before sharing.
+
+Keep `src/ap_local.h`, backup ZIPs, binaries, logs, photos and credentials private. Old archives and compiled firmware may contain passwords. The tracked example is a template. Git ignores the local header and common build artifacts, but ignore rules do not remove existing history.
 
 ## Local recovery
 
-This repository is local only. No remote push has been approved.
-Keep src/ap_local.h and both backup ZIPs private. For a fresh checkout,
-copy src/ap_local.h from your working camera project before building.
-Alternatively copy src/ap_local.example.h to src/ap_local.h and replace
-the placeholder with your chosen password. Never commit the local header.
-Extract the original private ZIPs only into separate folders.
+| Reference | What it restores |
+|---|---|
+| `stable-preview` · `f40a1a7` | Direct preview before Steady mode, reported smooth |
+| `steady-15-test` · `09dac01` | Direct preview with Steady, before SD capture |
+| `aee392e` | Direct hotspot plus SD capture, before the gallery |
+| `c5586cb` | Router setup, authenticated preview and SD capture |
+
+Run `git status -sb` first. With a clean checkout, use `git switch main` or `git switch router-setup`. If edits are pending, leave them in place and open a separate folder. From main, choose an unused path for each command.
+
+```powershell
+git worktree add ../camera-router router-setup
+git worktree add --detach ../camera-recovery aee392e
+```
+
+Substitute another tag or commit for `aee392e` to inspect it. Open the new folder in VS Code and supply the private header for direct builds. Ignored files and uncommitted edits stay in the original folder. Do not force a switch or hard-reset pending work.
+
+## Optional GitHub publication
+
+The project is local. Before publication, verify the gallery on hardware, review `git diff -- src/main.c src/photo.c`, and commit those files separately if approved. Update the gallery status above. Review both branches, tags and reachable history for secrets, including old versions. Check `git ls-files`, `git status --short` and `git remote`. Keep private material out of Git.
+
+Only after that review and explicit approval, create an empty private repository, substitute its URL below and run the commands from the project folder. Skip adding origin if it already exists and has been verified.
+
+```powershell
+git remote add origin <repository-url>
+git push -u origin main
+git push -u origin router-setup
+git push origin stable-preview steady-15-test
+```
